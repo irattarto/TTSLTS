@@ -16,6 +16,7 @@ shipped inside the packaged app as plain files for exactly this reason.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -36,8 +37,10 @@ EMBED_URL = (
     f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
 )
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
-TORCH_INDEX_CUDA = "https://download.pytorch.org/whl/cu126"
-TORCH_INDEX_CPU = "https://download.pytorch.org/whl/cpu"
+TORCH_INDEX = "https://download.pytorch.org/whl/{build}"
+# The CUDA build of PyTorch that runs on a card of this compute capability: the cu126 build stops
+# at 9.0 (an RTX 50xx, 12.0, fails with "no kernel image"), the cu128 build drops the oldest cards
+CU128_FROM = 7.5
 PACKAGES = ["numpy", "scipy", "onnx", "onnxruntime", "soundfile"]
 CHECK = "import torch, numpy, scipy, onnx, onnxruntime, soundfile; print(torch.cuda.is_available())"
 
@@ -66,6 +69,60 @@ def has_nvidia_gpu() -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return out.returncode == 0 and "GPU" in out.stdout
+
+
+@functools.cache
+def gpu_compute_capability() -> float | None:
+    """The highest compute capability of the NVIDIA cards here (None: no card, or unknown)."""
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "--query-gpu=compute_cap", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=15, creationflags=_no_window(),
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    caps = []
+    for line in out.stdout.splitlines() if out.returncode == 0 else []:
+        try:
+            caps.append(float(line.strip()))
+        except ValueError:
+            pass
+    return max(caps, default=None)
+
+
+def torch_build(cuda: bool = True) -> str:
+    """Which PyTorch build to install here: "cu128", "cu126" or "cpu"."""
+    if not cuda:
+        return "cpu"
+    cap = gpu_compute_capability()
+    if cap is None:
+        return "cu126" if has_nvidia_gpu() else "cpu"  # an old driver without compute_cap
+    return "cu128" if cap >= CU128_FROM else "cu126"
+
+
+def installed_build(root: Path | None = None) -> str | None:
+    """The PyTorch build an environment was set up with (environments before this was written
+    down got cu126 when they found CUDA)."""
+    try:
+        info = json.loads((root or runtime_dir()).joinpath("ready.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(info, dict):
+        return None
+    return info.get("build") or ("cu126" if info.get("cuda") else "cpu")
+
+
+def build_fits(root: Path | None = None) -> bool:
+    """False when the environment has a CUDA build that this computer's card cannot run (a new
+    graphics card): it is then set up again. A CPU build, or no card any more, still runs."""
+    have = installed_build(root)
+    if have in (None, "cpu"):
+        return True
+    want = torch_build()
+    return want == "cpu" or want == have
 
 
 def consent_text() -> str:
@@ -104,7 +161,9 @@ def _python_exe(root: Path | None = None) -> Path:
 
 def is_installed(root: Path | None = None, module: str = "torch") -> bool:
     return _own_python_has(module) or (
-        (root or runtime_dir()).joinpath("ready.json").exists() and _python_exe(root).exists()
+        (root or runtime_dir()).joinpath("ready.json").exists()
+        and _python_exe(root).exists()
+        and build_fits(root)
     )
 
 
@@ -183,7 +242,9 @@ def install(
     root = root or runtime_dir()
     say = status or (lambda _text: None)
     cuda = has_nvidia_gpu() if cuda is None else cuda
+    build = torch_build(cuda)
     root.mkdir(parents=True, exist_ok=True)
+    again = installed_build(root) not in (None, build)  # set up again for another build
     (root / "ready.json").unlink(missing_ok=True)
 
     if sys.platform == "win32":
@@ -223,9 +284,13 @@ def install(
         "--no-warn-script-location",
         "--disable-pip-version-check",
     ]
+    torch = torch_packages or ["torch"]
+    if again:  # pip keeps an installed "torch==2.11.*" of the other build: take it away first
+        say("Removing the PyTorch build that does not fit this graphics card…")
+        names = [p.split("=")[0].split("<")[0].split(">")[0] for p in torch]
+        _run([str(python), "-m", "pip", "uninstall", "-y", *names], status)
     say("Downloading PyTorch (this is the big one)…")
-    index = TORCH_INDEX_CUDA if cuda else TORCH_INDEX_CPU
-    _run([*pip, *(torch_packages or ["torch"]), "--index-url", index], status)
+    _run([*pip, *torch, "--index-url", TORCH_INDEX.format(build=build)], status)
     say("Installing the other packages…")
     _run([*pip, *(packages or PACKAGES)], status)
 
@@ -241,7 +306,9 @@ def install(
     if check.returncode != 0:
         raise RuntimeError("The training environment did not start:\n" + check.stderr[-600:])
     (root / "ready.json").write_text(
-        json.dumps({"python": PYTHON_VERSION, "cuda": check.stdout.strip() == "True"}),
+        json.dumps(
+            {"python": PYTHON_VERSION, "cuda": check.stdout.strip() == "True", "build": build}
+        ),
         encoding="utf-8",
     )
     return python

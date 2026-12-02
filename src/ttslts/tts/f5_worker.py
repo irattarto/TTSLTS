@@ -55,6 +55,18 @@ def main() -> None:
             send(type="error", message=f"{type(exc).__name__}: {exc}")
 
 
+def cuda_runs(torch) -> bool:
+    """Whether PyTorch can really compute on the card: a build made before the card's
+    generation reports CUDA as available and fails at the first step ("no kernel image")."""
+    if not torch.cuda.is_available():
+        return False
+    try:
+        return bool((torch.ones(1, device="cuda") + 1).item() == 2)
+    except RuntimeError as e:  # torch.AcceleratorError is a RuntimeError
+        print(f"CUDA does not run here: {e}".splitlines()[0], file=sys.stderr)
+        return False
+
+
 class Reader:
     def __init__(self, msg: dict):
         import numpy as np
@@ -73,7 +85,7 @@ class Reader:
 
         self.np, self.sf, self.torch, self.torchaudio = np, sf, torch, torchaudio
         self.device = msg.get("device") or ("cuda" if torch.cuda.is_available() else "cpu")
-        if self.device == "cuda" and not torch.cuda.is_available():
+        if self.device == "cuda" and not cuda_runs(torch):
             self.device = "cpu"
         self.vocab = set(open(msg["vocab"], encoding="utf-8").read().split("\n"))
         self.model = F5TTS(

@@ -66,3 +66,30 @@ def test_other_pythons_get_a_pythonpath(tmp_path, monkeypatch):
 
 def test_consent_mentions_the_download_size():
     assert "GB" in runtime.consent_text()
+
+
+def test_build_follows_the_graphics_card(monkeypatch):
+    monkeypatch.setattr(runtime, "gpu_compute_capability", lambda: 12.0)
+    assert runtime.torch_build() == "cu128"  # RTX 50xx: cu126 has no kernels for it
+    monkeypatch.setattr(runtime, "gpu_compute_capability", lambda: 8.9)
+    assert runtime.torch_build() == "cu128"
+    monkeypatch.setattr(runtime, "gpu_compute_capability", lambda: 6.1)
+    assert runtime.torch_build() == "cu126"
+    assert runtime.torch_build(cuda=False) == "cpu"
+
+
+def test_an_environment_for_an_older_card_is_set_up_again(tmp_path, monkeypatch):
+    packaged(monkeypatch)
+    root = fake_runtime(tmp_path)
+    monkeypatch.setattr(runtime, "gpu_compute_capability", lambda: 12.0)
+    (root / "ready.json").write_text('{"python": "3.12.10", "cuda": true}')  # before "build"
+    assert runtime.installed_build(root) == "cu126"
+    assert not runtime.is_installed(root)
+    (root / "ready.json").write_text('{"cuda": true, "build": "cu128"}')
+    assert runtime.is_installed(root)
+    (root / "ready.json").write_text('{"cuda": false}')  # a CPU build still runs
+    assert runtime.is_installed(root)
+    monkeypatch.setattr(runtime, "gpu_compute_capability", lambda: None)
+    monkeypatch.setattr(runtime, "has_nvidia_gpu", lambda: False)
+    (root / "ready.json").write_text('{"cuda": true}')  # the card taken out: runs on the CPU
+    assert runtime.is_installed(root)

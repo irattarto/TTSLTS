@@ -136,8 +136,14 @@ class Controller(QObject):
             if self._f5 is None or self._f5_key != key:
                 self._close_f5()
                 if not f5_runtime.is_installed():
+                    from ttslts.train import runtime
+
+                    again = not runtime.build_fits(f5_runtime.root())
                     raise ValueError(
-                        "F5 voices need the F5 environment "
+                        "The F5 environment does not fit this graphics card: set it up again "
+                        "(Settings > Models > Set up F5-TTS voices)"
+                        if again
+                        else "F5 voices need the F5 environment "
                         "(Settings > Models > Set up F5-TTS voices)"
                     )
                 if s.piper_voice not in f5_voices.installed_voices():
