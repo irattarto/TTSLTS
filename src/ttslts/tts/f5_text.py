@@ -416,13 +416,19 @@ def hiss_before_voiced(audio, sr: int, window_s: float = 0.25) -> float:
     return max(0.0, (start - 1) * 0.01)
 
 
+SCRAP_MAX_VOWEL_FRAMES = 2  # 10 ms frames: a scrap with a longer vowel in it is the text's own
+
+
 def loud_scrap_end(audio, sr: int) -> float:
     """Strict start cleaning, text starting with a consonant: a scrap (within 30 dB of the
     loudest, up to 200 ms) then 40 ms quieter, then the word: the scrap is the filler's "s"
-    ("Styúk"), louder in voice2 than ``trim_leftover`` expects. Cut to 30 ms before the word."""
+    ("Styúk"), louder in voice2 than ``trim_leftover`` expects. Cut to 30 ms before the word.
+    Not when the scrap holds a vowel (over 20 ms mostly under 1 kHz): that is the first syllable
+    and the quiet after it a stop ("Mi-t akar" lost "Mi", "Ha holnap" would lose "Ha"); the
+    leftovers measured had a vowel share of 0.06-0.37, those syllables 0.97-0.99."""
     if len(audio) < 5 * int(0.01 * sr):
         return 0.0
-    level, _low, n = _start_frames(audio, sr)
+    level, low, n = _start_frames(audio, sr)
     loud = level > -30
     i = 0
     while i < n and not loud[i]:
@@ -434,8 +440,28 @@ def loud_scrap_end(audio, sr: int) -> float:
     while k < n and not loud[k]:
         k += 1
     if j - i <= 20 and k - j >= 4 and k < n:
+        if int((low[i:j] > 0.6).sum()) > SCRAP_MAX_VOWEL_FRAMES:
+            return 0.0  # a syllable of the text, not a leftover
         return max(0.0, (k - 3) * 0.01)
     return 0.0
+
+
+def quiet_before(audio, sr: int, at: float, back_s: float = 0.18) -> float:
+    """The quietest 10 ms in the ``back_s`` before ``at`` (seconds): the comma's pause after
+    "nos," in front of a first word that starts softly. A word starting with "h" is said under
+    the speech's level, so the cut 30 ms into Whisper's start of it took the "h" ("Ha holnap"
+    -> "a holnap", heard as "ahol nap"); the pause in front is the place to cut."""
+    import numpy as np
+
+    frame = int(0.01 * sr)
+    end = min(int(at * sr), len(audio))
+    start = max(0, end - int(back_s * sr))
+    n = (end - start) // frame
+    if n < 2:
+        return at
+    frames = np.asarray(audio[start : start + n * frame], dtype=np.float32).reshape(n, frame)
+    quietest = int(np.argmin((frames**2).mean(axis=1)))
+    return (start + quietest * frame) / sr
 
 
 PART_PAUSE_S = 0.12  # between the parts of a long sentence (they are cut at a comma or a dash)

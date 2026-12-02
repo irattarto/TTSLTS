@@ -182,6 +182,7 @@ class Reader:
             loud_scrap_end,
             melody_range,
             pause_cut,
+            quiet_before,
             right_start_sound,
             short_filler_cut,
             shorten_pauses,
@@ -272,6 +273,8 @@ class Reader:
                 safe = keep_enough(cut, len(wav) / sr, text)  # never the text itself cut away
                 ok = bool(ok and safe == cut)
                 cut = safe
+                if ok and first[:1] == "h":  # a soft "h": cut in the pause before it
+                    cut = quiet_before(wav, sr, cut)
             else:
                 cut, ok = leading_silence(wav, sr), True
             check = time.perf_counter() - t1

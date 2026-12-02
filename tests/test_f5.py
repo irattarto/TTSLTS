@@ -683,6 +683,28 @@ def test_strict_start_skips_a_loud_s_before_a_consonant():
     assert f5_text.loud_scrap_end(_tone(sr, 0.4, 150, 0.5), sr) == 0.0
 
 
+def test_strict_start_keeps_a_first_syllable_before_a_stop():
+    sr = 24000
+    rng = np.random.default_rng(2)
+    syllable = _tone(sr, 0.08, 150, 0.5)  # "Mi" of "Mit akar": a vowel, then the "t" closure
+    gap = (0.001 * rng.standard_normal(int(0.06 * sr))).astype(np.float32)
+    audio = np.concatenate([syllable, gap, _tone(sr, 0.4, 150, 0.5)])
+    assert f5_text.loud_scrap_end(audio, sr) == 0.0
+
+
+def test_a_soft_h_start_is_cut_in_the_pause_before_it():
+    sr = 24000
+    rng = np.random.default_rng(3)
+    nos = _tone(sr, 0.3, 150, 0.5)
+    pause = (0.0005 * rng.standard_normal(int(0.1 * sr))).astype(np.float32)
+    h = (0.01 * rng.standard_normal(int(0.05 * sr))).astype(np.float32)  # quiet "h"
+    audio = np.concatenate([nos, pause, h, _tone(sr, 0.3, 150, 0.5)])
+    whisper_cut = 0.3 + 0.1 + 0.05 + 0.03  # 30 ms into the vowel: the "h" lost
+    cut = f5_text.quiet_before(audio, sr, whisper_cut)
+    assert 0.3 <= cut < 0.4  # inside the pause, the "h" kept
+    assert f5_text.quiet_before(audio, sr, 0.005) == 0.005  # nothing before: unchanged
+
+
 def test_strict_start_is_a_voice_option(tmp_path):
     files = {"options": tmp_path / "voice.json"}
     assert not f5_voices.strict_start(files)  # no file
