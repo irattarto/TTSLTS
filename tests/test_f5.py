@@ -39,6 +39,26 @@ def test_filler_and_first_word_heard_as_one():
     assert ok and 0.2 < cut < 0.7  # inside the merged word, where "vinetu" starts
 
 
+def test_doktor_heard_as_dr_is_the_first_word():
+    # Whisper writes "Dr." for a spoken "doktor": no reading of "Doktor Jani Krisztina" passed
+    words = [(" Anos", 0.0, 0.5), (" Dr.", 0.64, 1.1), (" Janikristina", 1.24, 2.0)]
+    cut, ok = f5_text.filler_cut(words, "doktor jani krisztina, kardiológus.")
+    assert ok and cut == pytest.approx(0.67)
+    assert f5_text.starts_with_text([(" Dr.", 0.0, 0.4), (" Jani", 0.5, 0.9)], "doktor jani")
+
+
+def test_filler_heard_like_the_first_word_is_not_taken_for_it():
+    # "Anos" has 4 of the 6 letters of "azonos": the cut at its start kept "anos azonos nevű"
+    words = [(" Anos", 0.0, 0.5), (" azonos", 0.84, 1.2), (" nevű,", 1.24, 1.6)]
+    cut, ok = f5_text.filler_cut(words, "azonos nevű, de más személyek.")
+    assert ok and cut == pytest.approx(0.87)
+    assert not f5_text.starts_with_text(words, "azonos nevű")  # the filler still in front
+    assert f5_text.starts_with_text(words[1:], "azonos nevű")
+    # a first word heard a little off, with nothing closer after it, still counts
+    cut, ok = f5_text.filler_cut([(" Nos,", 0.0, 0.4), (" Jani", 0.68, 1.0)], "jáni krisztina")
+    assert ok and cut == pytest.approx(0.71)
+
+
 def test_a_start_that_matches_nothing_is_reported():
     cut, ok = f5_text.filler_cut([(" Nos,", 0.0, 0.4), (" valami", 0.6, 1.0)], "reggelente")
     assert not ok and cut == pytest.approx(0.5)

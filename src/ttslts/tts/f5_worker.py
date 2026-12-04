@@ -18,7 +18,10 @@ import sys
 import time
 import traceback
 
-TRIES = 2  # readings per sentence when the start comes out wrong or the melody flat
+TRIES = 2  # readings per sentence when the melody comes out flat
+# ... and when the start comes out wrong: with two, both readings of 3 of 18 sentences in one text
+# started wrong, and the one kept still had "anos" or the "s" of the filler in front
+WRONG_START_TRIES = 4
 SIBILANT_TRIES = 4  # strict start, "zs" / "sz" / "s" start: half of voice2's "Zsófi" came out wrong
 WHISPER_S = 3.0  # only the start is transcribed: enough to find the first two words
 
@@ -224,7 +227,7 @@ class Reader:
         check_start = not self.filler and not short
         first = letters(first_word(text))
         measured = bool(self.strict_start and filler) and first.startswith(("zs", "s"))
-        for attempt in range(SIBILANT_TRIES if measured else TRIES):
+        for attempt in range(max(SIBILANT_TRIES, WRONG_START_TRIES) if measured else WRONG_START_TRIES):
             t0 = time.perf_counter()
             seed_everything(seed + 1000 * attempt)
             wav, sr, _ = infer_process(
@@ -325,8 +328,9 @@ class Reader:
             )
             near = not measured or right_start_sound(wav, sr, text)
             readings.append((ok, near, melody, wav))
-            if ok and (is_lively(melody, text) or attempt + 1 >= TRIES):
-                break  # the tries over TRIES are for a wrong start sound only
+            good = any(r[0] for r in readings)
+            if (ok and is_lively(melody, text)) or (good and attempt + 1 >= TRIES):
+                break  # the tries over TRIES are for a wrong start (or start sound) only
         # a good start, then the right start sound, then melody
         ok, _near, melody, wav = max(readings, key=lambda r: r[:3])
         return ok, melody, wav, sr

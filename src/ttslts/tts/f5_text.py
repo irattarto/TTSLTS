@@ -82,16 +82,38 @@ def letters(word: str) -> str:
     return _LETTERS.sub("", word.lower())
 
 
-def same_word(heard: str, expected: str, close: float = 0.75) -> bool:
-    """Whether speech recognition heard ``expected`` (allowing a letter or two to differ). The
-    first letter must agree (v and w count as one: "Vinnetu"): "oldalinak" for "jobboldalinak"
-    is the word with its start cut away, not another spelling of it."""
+# Whisper writes some spoken words as their abbreviation: "doktor" was heard as "Dr.", so no
+# reading of "Doktor Jani Krisztina" passed the start check, and a reading with "s" or "noh" of
+# the filler left in front could be the one kept
+_HEARD_AS = {
+    "dr": "doktor",
+    "prof": "professzor",
+    "pl": "például",
+    "kb": "körülbelül",
+    "stb": "satöbbi",
+    "ill": "illetve",
+    "ifj": "ifjabb",
+    "id": "idősebb",
+}
+
+
+def likeness(heard: str, expected: str) -> float:
+    """How close what speech recognition heard is to ``expected``: 0.0 (another word) to 1.0
+    (the same letters). The first letter must agree (v and w count as one: "Vinnetu"):
+    "oldalinak" for "jobboldalinak" is the word with its start cut away, not another spelling."""
     a, b = letters(heard), letters(expected)
+    a, b = _HEARD_AS.get(a, a), _HEARD_AS.get(b, b)
     if not a or not b:
-        return False
+        return 0.0
     if a[0].replace("w", "v") != b[0].replace("w", "v"):
-        return False
-    return a == b or difflib.SequenceMatcher(None, a, b).ratio() >= close
+        return 0.0
+    return 1.0 if a == b else difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def same_word(heard: str, expected: str, close: float = 0.75) -> bool:
+    """Whether speech recognition heard ``expected`` (allowing a letter or two to differ), see
+    ``likeness``."""
+    return likeness(heard, expected) >= close
 
 
 def first_words(text: str, count: int = 2) -> list[str]:
@@ -128,8 +150,17 @@ def filler_cut(words: list[tuple[str, float, float]], text: str) -> tuple[float,
             return True
         return i + 1 < len(words) and same_word(words[i + 1][0], wanted[1])
 
+    def better_later(i: int) -> bool:
+        # the filler heard as something like the first word: "Anos" passed for "azonos" (4 of its
+        # 6 letters), and the cut at its start kept "anos azonos nevű"; the word itself comes next
+        here = likeness(words[i][0], expected_first)
+        return any(
+            starts_here(k) and likeness(words[k][0], expected_first) > here
+            for k in range(i + 1, min(3, len(words)))
+        )
+
     for i, (word, start, end) in enumerate(words[:3]):
-        if starts_here(i):
+        if starts_here(i) and not better_later(i):
             before = words[i - 1][2] if i else 0.0
             # 30 ms into it: Whisper puts a word's start early, and cutting right there left the
             # filler's "s" (heard as "és"); measured best of 0-200 ms, 120 ms cuts into words
@@ -297,7 +328,13 @@ def starts_with_text(words: list[tuple[str, float, float]], text: str) -> bool:
     if not words or not wanted:
         return False
     if same_word(words[0][0], wanted[0]):
-        return True
+        # unless the word after it is the first word, closer: the filler still in front ("Anos
+        # azonos" for "azonos")
+        return not (
+            len(words) > 1
+            and same_word(words[1][0], wanted[0])
+            and likeness(words[1][0], wanted[0]) > likeness(words[0][0], wanted[0])
+        )
     target = "".join(letters(w) for w in wanted)
     heard = "".join(letters(w[0]) for w in words[:3])
     return joined_match(heard, target, letters(wanted[0]))
