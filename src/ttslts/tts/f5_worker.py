@@ -227,7 +227,8 @@ class Reader:
         check_start = not self.filler and not short
         first = letters(first_word(text))
         measured = bool(self.strict_start and filler) and first.startswith(("zs", "s"))
-        for attempt in range(max(SIBILANT_TRIES, WRONG_START_TRIES) if measured else WRONG_START_TRIES):
+        tries = max(SIBILANT_TRIES, WRONG_START_TRIES) if measured else WRONG_START_TRIES
+        for attempt in range(tries):
             t0 = time.perf_counter()
             seed_everything(seed + 1000 * attempt)
             wav, sr, _ = infer_process(
