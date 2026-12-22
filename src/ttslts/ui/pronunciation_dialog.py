@@ -33,6 +33,8 @@ COLUMN_TIPS = (
     "The word as it is written in the text (a whole word)",
     "How to say it, written with the spelling of the text's language",
     "On: only this exact capitalisation is replaced (EF, not ef). Off: every spelling.",
+    "On: also with an ending glued to it (Winnetounak, Winnetout): the start is replaced, the "
+    "ending kept. Off: only the whole word (and the part before a hyphen: Windows-ban).",
 )
 
 
@@ -57,8 +59,8 @@ class PronunciationDialog(QDialog):
         case_help.setWordWrap(True)
         layout.addWidget(case_help)
 
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Written as", "Say it as", "Match case"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Written as", "Say it as", "Match case", "Endings"])
         for column, tip in enumerate(COLUMN_TIPS):
             self.table.horizontalHeaderItem(column).setToolTip(tip)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -67,12 +69,12 @@ class PronunciationDialog(QDialog):
         self.table.setToolTip(
             "Every time the first column appears as a whole word in the text, the voice says the "
             "second column instead. With Match case on, only that exact capitalisation counts "
-            "(IT, not it)."
+            "(IT, not it). With Endings on, also the word with an ending glued to it."
         )
         keep_view_tooltip(self.table)
         layout.addWidget(self.table, 1)
         for e in entries:
-            self._add_row(e.word, e.say, e.match_case)
+            self._add_row(e.word, e.say, e.match_case, endings=e.endings)
         if word:
             self._add_row(word, "", False)
             self.table.setCurrentCell(self.table.rowCount() - 1, 1)
@@ -114,7 +116,9 @@ class PronunciationDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _add_row(self, word: str, say: str, match_case: bool, edit: bool = False) -> None:
+    def _add_row(
+        self, word: str, say: str, match_case: bool, edit: bool = False, endings: bool = False
+    ) -> None:
         r = self.table.rowCount()
         self.table.insertRow(r)
         self.table.setItem(r, 0, QTableWidgetItem(word))
@@ -123,6 +127,10 @@ class PronunciationDialog(QDialog):
         case.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
         case.setCheckState(Qt.CheckState.Checked if match_case else Qt.CheckState.Unchecked)
         self.table.setItem(r, 2, case)
+        glued = QTableWidgetItem()
+        glued.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+        glued.setCheckState(Qt.CheckState.Checked if endings else Qt.CheckState.Unchecked)
+        self.table.setItem(r, 3, glued)
         if edit:
             self.table.setCurrentCell(r, 0)
             self.table.editItem(self.table.item(r, 0))
@@ -140,13 +148,14 @@ class PronunciationDialog(QDialog):
     def entries(self) -> list[Entry]:
         found = []
         for r in range(self.table.rowCount()):
-            word, say, case = (self.table.item(r, c) for c in range(3))
+            word, say, case, glued = (self.table.item(r, c) for c in range(4))
             if word and say and word.text().strip() and say.text().strip():
                 found.append(
                     Entry(
                         word.text().strip(),
                         say.text().strip(),
                         case.checkState() == Qt.CheckState.Checked,
+                        glued.checkState() == Qt.CheckState.Checked,
                     )
                 )
         return found

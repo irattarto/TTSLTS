@@ -43,6 +43,9 @@ class Entry:
     word: str
     say: str
     match_case: bool = False  # off: "nvidia", "Nvidia" and "NVIDIA" are all replaced
+    # on: also the word with a Hungarian ending glued to it ("Winnetout" -> "Vinnetut"): the start
+    # is replaced, the ending kept
+    endings: bool = False
 
 
 def dictionary_file() -> Path:
@@ -66,6 +69,7 @@ def load(path: Path | None = None) -> list[Entry]:
                     item["word"].strip(),
                     str(item.get("say", "")),
                     bool(item.get("match_case", False)),
+                    bool(item.get("endings", False)),
                 )
             )
     return [e for e in entries if e.word]
@@ -81,7 +85,8 @@ def save(entries: list[Entry], path: Path | None = None) -> None:
 
 
 def apply(text: str, entries: list[Entry], builtin: dict[str, str] | None = None) -> str:
-    """Replace every whole word (or the part before a hyphen: ``Windows-ban``) in ``text``."""
+    """Replace every whole word (or the part before a hyphen: ``Windows-ban``) in ``text``, and
+    for an entry with ``endings`` also the start of a longer word (``Winnetounak``)."""
     table: dict[str, list[Entry]] = {}
     for e in [*(Entry(w, s, True) for w, s in (builtin or {}).items()), *entries]:
         if e.word.strip() and e.say.strip():
@@ -89,12 +94,16 @@ def apply(text: str, entries: list[Entry], builtin: dict[str, str] | None = None
     if not table:
         return text
     words = sorted(table, key=len, reverse=True)
-    pattern = re.compile(r"(?<!\w)(" + "|".join(re.escape(w) for w in words) + r")(?!\w)", re.I)
+    alternatives = [
+        re.escape(w) + ("" if any(e.endings for e in table[w]) else r"(?!\w)") for w in words
+    ]
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(alternatives) + ")", re.I)
 
     def replace(match: re.Match) -> str:
         found = match.group(0)
+        glued = bool(re.match(r"\w", match.string[match.end() : match.end() + 1]))
         for e in table[found.casefold()]:
-            if not e.match_case or found == e.word:
+            if (not e.match_case or found == e.word) and (e.endings or not glued):
                 return e.say
         return found
 

@@ -23,6 +23,23 @@ def test_match_case_and_longest_entry_first():
     assert pronunciation.apply("New York", both) == "nyú jork"
 
 
+def test_an_entry_with_endings_keeps_the_hungarian_ending():
+    entries = [
+        Entry("Winnetou", "vinnetu", endings=True),
+        Entry("Old Shatterhand", "old seterhend", endings=True),
+        Entry("Windows", "vindóz"),
+    ]
+    text = "Winnetounak és Old Shatterhanddel, a Winnetou-t is, de Windowsra nem."
+    assert pronunciation.apply(text, entries) == (
+        "vinnetunak és old seterhenddel, a vinnetu-t is, de Windowsra nem."
+    )
+    assert pronunciation.apply("Winnetou.", entries) == "vinnetu."
+    assert pronunciation.apply("AWinnetou", entries) == "AWinnetou"  # only at a word's start
+    # the same word twice (the later entry wins): the one with endings only where one is glued on
+    both = [Entry("it", "itt", endings=True), Entry("IT", "áj tí", match_case=True)]
+    assert pronunciation.apply("IT ITnek itnek", both) == "áj tí ittnek ittnek"
+
+
 def test_a_replacement_is_never_replaced_again():
     entries = [Entry("a", "b"), Entry("b", "c")]
     assert pronunciation.apply("a b", entries) == "b c"
@@ -37,9 +54,19 @@ def test_your_entry_beats_the_built_in_list_and_only_capitals_match():
 
 def test_saved_entries_round_trip_and_bad_files_are_ignored(tmp_path):
     file = tmp_path / "p.json"
-    entries = [Entry("Árvíz", "árvíz tűrő", True), Entry("", "x"), Entry("y", "")]
+    entries = [
+        Entry("Árvíz", "árvíz tűrő", True),
+        Entry("", "x"),
+        Entry("y", ""),
+        Entry("Ő", "ö", endings=True),
+    ]
     pronunciation.save(entries, file)
-    assert pronunciation.load(file) == [Entry("Árvíz", "árvíz tűrő", True)]
+    assert pronunciation.load(file) == [
+        Entry("Árvíz", "árvíz tűrő", True),
+        Entry("Ő", "ö", endings=True),
+    ]
+    file.write_text('[{"word": "régi", "say": "x"}]', encoding="utf-8")  # saved before endings
+    assert pronunciation.load(file) == [Entry("régi", "x")]
     file.write_text("{ not json", encoding="utf-8")
     assert pronunciation.load(file) == []
     assert pronunciation.load(tmp_path / "missing.json") == []
@@ -74,6 +101,8 @@ def app():
 
 
 def test_dialog_edits_entries_and_listens(app):
+    from PySide6.QtCore import Qt
+
     from ttslts.ui.pronunciation_dialog import PronunciationDialog
 
     heard = []
@@ -85,6 +114,8 @@ def test_dialog_edits_entries_and_listens(app):
     dialog.table.setCurrentCell(1, 1)
     dialog._on_listen()
     assert heard == ["envídia"]
+    dialog.table.item(1, 3).setCheckState(Qt.CheckState.Checked)  # with endings
+    assert dialog.entries()[1] == Entry("Nvidia", "envídia", False, True)
     dialog._add_row("", "", False)  # an empty row is dropped when saving
     dialog.builtin_check.setChecked(False)
     assert [e.word for e in dialog.entries()] == ["Windows", "Nvidia"]
