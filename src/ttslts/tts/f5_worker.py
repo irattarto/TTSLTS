@@ -177,6 +177,7 @@ class Reader:
             first_word,
             heard_enough,
             held_vowel_onset,
+            hiss_before_h,
             hiss_before_voiced,
             is_lively,
             keep_enough,
@@ -251,13 +252,16 @@ class Reader:
                 cut, found = filler_cut(words, text)
                 # "Anosvinetú" heard as one word: the share guessed inside it cut too early ("Ano"
                 # stayed); read again instead, as before
-                if not found or cut > onset + FILLER_MAX_S or filler_joined(words, filler):
+                by_word = found and cut <= onset + FILLER_MAX_S and not filler_joined(words, filler)
+                if not by_word:
                     cut = short_filler_cut(words, onset)
                 if cut is None and not filler_joined(words, filler):
                     cut = pause_cut(wav, sr)
                 if cut is not None and keep_enough(cut, len(wav) / sr, text) != cut:
                     cut = None  # it would take most of the text away: a pause inside a word
                 ok = cut is not None  # else read again
+                if ok and by_word and first[:1] == "h":  # 30 ms into Whisper's "hol" took the "h"
+                    cut = quiet_before(wav, sr, cut)
                 if cut is None:  # where "nos, " should end by the voice's own pace
                     per_byte = self.ref_seconds / self.ref_bytes / max(speed, 0.1)
                     cut = keep_enough(
@@ -291,8 +295,10 @@ class Reader:
                     vowel = starts_with_vowel(text)
                     more = held_vowel_onset(wav, sr, text) if vowel else loud_scrap_end(wav, sr)
                     wav = wav[int(more * sr) :].copy()
-                    if letters(first_word(text))[:1] in VOICED_START:  # "sReggel": no pause
+                    if first[:1] in VOICED_START:  # "sReggel": no pause
                         wav = wav[int(hiss_before_voiced(wav, sr) * sr) :].copy()
+                    elif first[:1] == "h":  # "s" + "hol" heard "Csolvan": the "h" is kept
+                        wav = wav[int(hiss_before_h(wav, sr) * sr) :].copy()
             if (filler and ok and not short) or check_start:  # listen to the new start
                 after = self.words(wav, sr)
                 ok = starts_with_text(after, text)

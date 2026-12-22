@@ -432,25 +432,70 @@ def hiss_before_voiced(audio, sr: int, window_s: float = 0.25) -> float:
     loudest) holds for 80 ms, a murmur of 30-40 ms does not count; if there is hiss (within 35 dB,
     centre over 2 kHz) before that start, the cut goes 10 ms before it. Hiss later on, inside the
     word ("Mindenki"), is not looked at. 0 when the start is after ``window_s`` or not hissed."""
-    import numpy as np
-
     if len(audio) < 5 * int(0.01 * sr):
         return 0.0
     level, low, n = _start_frames(audio, sr)
-    frame = int(0.01 * sr)
-    frames = np.asarray(audio[: n * frame], dtype=np.float32).reshape(n, frame)
-    spec = np.abs(np.fft.rfft(frames * np.hanning(frame), axis=1)) ** 2
-    freqs = np.fft.rfftfreq(frame, 1 / sr)
-    centre = (spec * freqs).sum(axis=1) / (spec.sum(axis=1) + 1e-12)
-    voiced = (level > -25) & (low > 0.6)
-    start = next(
-        (i for i in range(min(n - 8, int(window_s / 0.01) + 1)) if voiced[i : i + 8].all()), None
-    )
+    centre = _centres(audio, sr, n)
+    start = _voiced_start(level, low, n, window_s)
     if not start:
         return 0.0
     if not any(level[i] > -35 and centre[i] > 2000 for i in range(start)):
         return 0.0
     return max(0.0, (start - 1) * 0.01)
+
+
+def _centres(audio, sr: int, n: int):
+    """Spectral centre (Hz) of the first ``n`` 10 ms frames: over 2 kHz is a hiss ("s", "sz")."""
+    import numpy as np
+
+    frame = int(0.01 * sr)
+    frames = np.asarray(audio[: n * frame], dtype=np.float32).reshape(n, frame)
+    spec = np.abs(np.fft.rfft(frames * np.hanning(frame), axis=1)) ** 2
+    freqs = np.fft.rfftfreq(frame, 1 / sr)
+    return (spec * freqs).sum(axis=1) / (spec.sum(axis=1) + 1e-12)
+
+
+def _voiced_start(level, low, n: int, window_s: float) -> int | None:
+    """First frame of sound under 1 kHz within 25 dB of the loudest held for 80 ms (a murmur of
+    30-40 ms does not count), looked for within ``window_s``; None if there is none."""
+    voiced = (level > -25) & (low > 0.6)
+    return next(
+        (i for i in range(min(n - 8, int(window_s / 0.01) + 1)) if voiced[i : i + 8].all()), None
+    )
+
+
+H_HISS_DB = -21.0  # voice2: the "s" of "nos" in front of "hol" was -12..-18 dB; the "h" of
+# "hirtelen" (said with a hiss, before "i") stayed under -24 dB in 8 readings marked fine by ear
+S_MAX_LOW = 0.2  # share under 1 kHz: the "s" 0.01-0.19, a hissed "h" ("Hideg", "Hosszú") 0.2-0.8
+
+
+def hiss_before_h(audio, sr: int, window_s: float = 0.3) -> float:
+    """Strict start cleaning, text starting with "h": the "s" of "nos" ran into it with no pause
+    ("Hol van" heard "Csolvan": 100 ms of loud hiss over 2 kHz, 40-60 ms of soft "h", then the
+    vowel). Cut where the "s" ends, so the "h" stays. Without a vowel found, only a run of "s" at
+    the very start is cut. The "s" is a hiss louder than H_HISS_DB with
+    almost nothing under 1 kHz: a "h" before "i" is a hiss too, often a loud one, but breathy, with
+    S_MAX_LOW or more of it under 1 kHz (counted as "s", "Hideg" and "Hosszú" lost their "h").
+    0 when there is none."""
+    if len(audio) < 5 * int(0.01 * sr):
+        return 0.0
+    level, low, n = _start_frames(audio, sr)
+    centre = _centres(audio, sr, n)
+    s = [centre[i] > 2000 and low[i] < S_MAX_LOW for i in range(n)]
+    start = _voiced_start(level, low, n, window_s)
+    if not start:  # an open vowel ("Hát": much of the "á" over 1 kHz) is not found that way:
+        # then only an "s" right at the start is taken, never a hiss inside the word ("Hosszú")
+        first = next((i for i in range(n) if level[i] > -40), n)
+        start = first
+        while start < n and s[start]:
+            start += 1
+    loud = [i for i in range(start) if s[i] and level[i] > H_HISS_DB]
+    if not loud:
+        return 0.0
+    end = loud[-1] + 1
+    while end < start and s[end]:  # its softer tail
+        end += 1
+    return end * 0.01
 
 
 SCRAP_MAX_VOWEL_FRAMES = 2  # 10 ms frames: a scrap with a longer vowel in it is the text's own

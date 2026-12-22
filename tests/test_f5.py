@@ -804,6 +804,40 @@ def test_strict_start_cuts_the_s_of_nos_before_a_voiced_start():
     assert "r" in f5_text.VOICED_START and "s" not in f5_text.VOICED_START
 
 
+def test_strict_start_cuts_the_s_of_nos_but_keeps_the_h():
+    sr = 24000
+    rng = np.random.default_rng(3)
+
+    def noise(seconds, freq, amp):
+        t = np.arange(int(seconds * sr)) / sr
+        return (amp * np.sin(2 * np.pi * freq * t) + amp / 8 * rng.standard_normal(len(t))).astype(
+            np.float32
+        )
+
+    vowel = _tone(sr, 0.5, 150, 0.5)  # "ol van": voiced, under 1 kHz
+    h = noise(0.05, 1200, 0.02)  # soft, under 2 kHz
+    s = noise(0.10, 3500, 0.15)  # the "s" of "nos": loud hiss
+    assert f5_text.hiss_before_h(np.concatenate([s, h, vowel]), sr) == pytest.approx(
+        0.10, abs=0.011
+    )
+    assert f5_text.hiss_before_h(np.concatenate([h, vowel]), sr) == 0.0  # "Hol" starts clean
+    # "Hirtelen": the "h" before "i" is a hiss itself, but a soft one
+    assert f5_text.hiss_before_h(np.concatenate([noise(0.06, 3000, 0.02), vowel]), sr) == 0.0
+    assert f5_text.hiss_before_h(vowel, sr) == 0.0
+    # "Hideg": a loud hissed "h" before "i", but breathy (much under 1 kHz): it stays
+    breathy = noise(0.05, 3000, 0.1) + noise(0.05, 400, 0.12)
+    assert f5_text.hiss_before_h(np.concatenate([breathy, vowel]), sr) == 0.0
+    assert f5_text.hiss_before_h(np.concatenate([s, breathy, vowel]), sr) == pytest.approx(
+        0.10, abs=0.011
+    )
+    # "Hát": the open "á" has much over 1 kHz; the "s" in front still goes, the "sz" of the
+    # word itself stays
+    a = noise(0.4, 1200, 0.5) + noise(0.4, 500, 0.3)
+    assert f5_text.hiss_before_h(np.concatenate([s, h, a]), sr) == pytest.approx(0.10, abs=0.011)
+    hosszu = np.concatenate([h, a[: int(0.15 * sr)], s, a])
+    assert f5_text.hiss_before_h(hosszu, sr) == 0.0
+
+
 def test_a_voice_can_spell_a_starting_zs_its_own_way(tmp_path):
     files = {"options": tmp_path / "voice.json"}
     assert f5_voices.start_zs(files) == ""
