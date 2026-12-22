@@ -648,17 +648,24 @@ def start_hiss_length(audio, sr: int) -> float:
 ZS_VOICING = (-5.0, 12.0)  # voice2, 72 readings marked by ear: out of it 34 of 35 were wrong
 ZS_MAX_S = 0.15  # voice2: of those within ZS_VOICING, longer ones were 14 of 20 stuttered ("z-zs")
 HISS_VOICING_MAX = 0.0  # an "s" / "sz" start: above it the hiss is missing
+S_MAX_S = (
+    0.13  # voice1: a good "sz"/"s" start 80-100 ms, "S-szép" (the "s" of "nos" run into it) 150 ms
+)
 
 
 def sibilant_start_ok(audio, sr: int, text: str) -> bool:
     """Whether a text starting with "zs", "sz" or "s" starts with that sound after the cut: "zs"
     voiced ("Zsófi" was read "Sófi", or the filler's vowel was left), "s" / "sz" hissed (the "Sz" of
     "Szép" was left out, Whisper still heard "szép") - and a "zs" not too long ("z-zsófi" was
-    stuttered). Other starts are not checked."""
+    stuttered), an "s" / "sz" not too long either (the "s" of "nos" ran into it: "S-szép"). Other
+    starts are not checked."""
     if not right_start_sound(audio, sr, text):
         return False
-    long_zs = start_hiss_length(audio, sr) > ZS_MAX_S + 1e-6
-    return not (letters(first_word(text)).startswith("zs") and long_zs)
+    word = letters(first_word(text))
+    if not word.startswith(("zs", "s")):
+        return True
+    longest = ZS_MAX_S if word.startswith("zs") else S_MAX_S
+    return start_hiss_length(audio, sr) <= longest + 1e-6
 
 
 def right_start_sound(audio, sr: int, text: str) -> bool:

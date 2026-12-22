@@ -870,3 +870,7 @@ def test_the_start_sound_of_zs_and_sz_is_measured():
     assert f5_text.start_hiss_length(zs, sr) == pytest.approx(0.12, abs=0.03)
     assert not f5_text.sibilant_start_ok(long_zs, sr, "zsuzsa nevetett.")  # "z-zsuzsa"
     assert f5_text.right_start_sound(long_zs, sr, "zsuzsa nevetett.")  # still better than "Suzsa"
+    # "S-szép": the "s" of "nos" ran into the "sz", 150 ms of hiss; a good "sz" was 80-100 ms
+    long_s = np.concatenate([(0.05 * rng.standard_normal(int(0.2 * sr))).astype(np.float32), vowel])
+    assert not f5_text.sibilant_start_ok(long_s, sr, "szép idő volt aznap.")
+    assert f5_text.right_start_sound(long_s, sr, "szép idő volt aznap.")
