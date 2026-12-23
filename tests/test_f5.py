@@ -431,7 +431,9 @@ def test_leading_silence_before_a_word():
 def test_f5_speed_is_capped_and_the_rest_shortens_pauses(fake_voice, monkeypatch):
     asked = []
     real = fake_voice.say
-    monkeypatch.setattr(fake_voice, "say", lambda t, speed, seed: (asked.append(speed), real(t))[1])
+    monkeypatch.setattr(
+        fake_voice, "say", lambda t, speed, seed, **k: (asked.append(speed), real(t))[1]
+    )
     long = "Ez a mondat elég hosszú ahhoz, hogy külön olvassa fel."
     audio, sr = fake_voice.synthesize(f"{long} {long}", speed=1.25)
     assert asked == [1.1, 1.1]  # F5 itself never reads faster than this
@@ -874,3 +876,39 @@ def test_the_start_sound_of_zs_and_sz_is_measured():
     long_s = np.concatenate([(0.05 * rng.standard_normal(int(0.2 * sr))).astype(np.float32), vowel])
     assert not f5_text.sibilant_start_ok(long_s, sr, "szép idő volt aznap.")
     assert f5_text.right_start_sound(long_s, sr, "szép idő volt aznap.")
+
+
+def test_the_next_parts_word_is_cut_off_in_the_pause_before_it():
+    sr = 24000
+    speech = _tone(sr, 0.5, 150, 0.5)
+    pause = np.zeros(int(0.1 * sr), dtype=np.float32)
+    audio = np.concatenate([speech, pause, speech])  # "...végigment," pause "az"
+    words = [(" vidáman", 0.0, 0.25), (" végigment,", 0.25, 0.5), (" az", 0.56, 1.1)]
+    cut, found = f5_text.tail_cut(words, "az úton", audio, sr)
+    assert found and 0.5 <= cut <= 0.6  # in the pause, not in either word
+    assert f5_text.tail_cut(words, "majd", audio, sr) == (None, False)  # not heard
+    assert f5_text.tail_cut([(" az", 0.0, 0.2)], "az", audio, sr) == (None, False)  # nothing before
+
+
+def test_the_parts_of_a_long_sentence_are_read_with_their_neighbours_words(fake_voice, monkeypatch):
+    asked = []
+    real = fake_voice.say
+    monkeypatch.setattr(
+        fake_voice, "say", lambda t, speed, seed, **k: (asked.append((t, k)), real(t))[1]
+    )
+    fake_voice.part_bytes = 70
+    text = "Amikor kiértünk az erdőből, a nap már lemenőben volt, és köd gomolygott a völgyben."
+    fake_voice.synthesize(text)
+    assert len(asked) > 1
+    parts = [t for t, _ in asked]
+    assert asked[0][1] == {"lead": "", "tail": parts[1].split()[0]}
+    assert asked[-1][1] == {"lead": parts[-2].split()[-1], "tail": ""}
+    assert all(len(p.encode()) <= 70 - f5_text.CONTEXT_BYTES for p in parts)
+    assert f5_text.part_context(["egy"], 0) == ("", "")
+
+
+def test_a_colon_after_a_word_is_read_as_a_full_stop():
+    text = "Csak ennyit mondott: holnap reggel indulunk. Az idő 10:30 volt."
+    assert f5_text.colon_as_stop(text) == (
+        "Csak ennyit mondott. holnap reggel indulunk. Az idő 10:30 volt."
+    )

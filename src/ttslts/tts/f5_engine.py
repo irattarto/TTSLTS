@@ -104,12 +104,23 @@ class F5Voice:
         except OSError as exc:
             raise F5Error(f"The F5 voice process does not answer: {exc}") from exc
 
-    def say(self, sentence: str, speed: float = 1.0, seed: int = 0, nfe: int = 32) -> np.ndarray:
+    def say(
+        self,
+        sentence: str,
+        speed: float = 1.0,
+        seed: int = 0,
+        nfe: int = 32,
+        lead: str = "",
+        tail: str = "",
+    ) -> np.ndarray:
+        """``lead`` / ``tail``: for a part of a long sentence, the neighbouring parts' words read
+        with it and cut off again (``f5_text.part_context``)."""
         out = self._tmp / f"s{seed}.npy"
         with self._lock:
             reply = self._ask(
-                op="say", text=sentence, speed=speed, seed=seed, nfe=nfe, out=str(out)
-            )
+                op="say", text=sentence, speed=speed, seed=seed, nfe=nfe, out=str(out),
+                lead=lead, tail=tail,
+            )  # fmt: skip
         audio = np.load(reply["out"])
         out.unlink(missing_ok=True)
         self.sample_rate = int(reply["sr"])
@@ -125,7 +136,15 @@ class F5Voice:
         """The reading of ``text`` sentence by sentence, each with the pause before it, so
         playback can start with the first sentence while the next ones are being made.
         ``progress(n, total)`` is told before sentence n (from 1) is made."""
-        from ttslts.tts.f5_text import FILLER, PART_PAUSE_S, join_short, split_parts
+        from ttslts.tts.f5_text import (
+            CONTEXT_BYTES,
+            FILLER,
+            PART_PAUSE_S,
+            colon_as_stop,
+            join_short,
+            part_context,
+            split_parts,
+        )
         from ttslts.tts.hu_numbers import spell_numbers
         from ttslts.tts.hu_text import normalize_hungarian, spell_acronyms
         from ttslts.tts.piper_engine import LINE_PAUSE_S, split_with_pauses
@@ -133,6 +152,7 @@ class F5Voice:
         # numbers as words: F5 reads characters and saw almost no digits in training; this runs
         # before the sentence split, so "1848. március 15." is not cut at its full stops
         text = spell_numbers(spell_acronyms(normalize_hungarian(text)))  # "SNS": es-en-es
+        text = colon_as_stop(text)  # F5 ran "mondott: holnap" together
         gain = None
         pause = None
         chunks = join_short(split_with_pauses(text), LINE_PAUSE_S)
@@ -140,20 +160,26 @@ class F5Voice:
         # sentence end gets a little more than Piper's pause: without it the sentences ran together
         chunks = [(c, pause + F5_SENTENCE_EXTRA_S) for c, pause in chunks]
         f5_speed = min(speed, F5_MAX_SPEED)
+        chunks = [(c, pause_after, "", "") for c, pause_after in chunks]
         if self.part_bytes:  # long sentences in parts, each played as soon as it is read
             limit = int(self.part_bytes * f5_speed) - len(FILLER.encode("utf-8")) * self.filler
-            chunks = [
-                (part, pause_after if k == len(parts) - 1 else PART_PAUSE_S)
-                for sentence, pause_after in chunks
-                for parts in [split_parts(sentence, limit)]
-                for k, part in enumerate(parts)
-            ]
-        for n, (sentence, pause_after) in enumerate(chunks):
+            cut = []
+            for sentence, pause_after, _, _ in chunks:
+                parts = split_parts(sentence, limit)
+                if len(parts) > 1:  # with room for the neighbours' words read with each part
+                    parts = split_parts(sentence, int(self.part_bytes * f5_speed) - CONTEXT_BYTES)
+                for k, part in enumerate(parts):
+                    last = k == len(parts) - 1
+                    cut.append(
+                        (part, pause_after if last else PART_PAUSE_S, *part_context(parts, k))
+                    )
+            chunks = cut
+        for n, (sentence, pause_after, lead, tail) in enumerate(chunks):
             if cancelled and cancelled():
                 return
             if progress is not None:
                 progress(n + 1, len(chunks))
-            audio = self.say(sentence, f5_speed, seed=n)
+            audio = self.say(sentence, f5_speed, seed=n, lead=lead, tail=tail)
             if not audio.size:
                 continue
             peak = float(np.abs(audio).max())

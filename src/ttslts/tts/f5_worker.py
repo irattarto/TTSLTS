@@ -131,8 +131,8 @@ class Reader:
                 )
         return self._asr
 
-    def words(self, wav, sr) -> list[tuple[str, float, float]]:
-        x = self.torch.from_numpy(wav[: int(WHISPER_S * sr)])
+    def words(self, wav, sr, whole: bool = False) -> list[tuple[str, float, float]]:
+        x = self.torch.from_numpy(wav if whole else wav[: int(WHISPER_S * sr)])
         x16 = self.torchaudio.functional.resample(x, sr, 16000).numpy()
         segments, _ = self.asr().transcribe(
             x16, language="hu", word_timestamps=True, condition_on_previous_text=False
@@ -140,7 +140,14 @@ class Reader:
         return [(w.word, w.start, w.end) for s in segments for w in (s.words or [])]
 
     def say(self, msg: dict) -> dict:
-        from ttslts.tts.f5_text import FILLER, PART_PAUSE_S, prepare_text, split_parts
+        from ttslts.tts.f5_text import (
+            CONTEXT_BYTES,
+            FILLER,
+            PART_PAUSE_S,
+            part_context,
+            prepare_text,
+            split_parts,
+        )
 
         np = self.np
         text = prepare_text(msg["text"], self.vocab)
@@ -150,8 +157,16 @@ class Reader:
         # a stray sound: "Igrandiózus")
         limit = int(self.ref_bytes / self.ref_seconds * (22 - self.ref_seconds) * speed)
         parts = split_parts(text, limit - len(FILLER.encode("utf-8")) * self.filler)
+        if len(parts) > 1:  # cut here: again with room for the neighbours' words
+            parts = split_parts(text, limit - CONTEXT_BYTES)
         seed = int(msg.get("seed", 0))
-        results = [self.read_part(part, seed + 100 * k, speed, msg) for k, part in enumerate(parts)]
+        results = []
+        for k, part in enumerate(parts):
+            context = msg  # one part: the engine's own lead and tail, if it cut the sentence
+            if len(parts) > 1:
+                lead, tail = part_context(parts, k)
+                context = {**msg, "lead": lead, "tail": tail}
+            results.append(self.read_part(part, seed + 100 * k, speed, context))
         sr = results[0][3]
         gap = np.zeros(int(PART_PAUSE_S * sr), dtype=np.float32)
         wav = np.concatenate([x for r in results for x in (gap, r[2])][1:])
@@ -196,6 +211,7 @@ class Reader:
             starts_with_sibilant,
             starts_with_text,
             starts_with_vowel,
+            tail_cut,
             trailing_silence,
             trim_leftover,
             vowel_onset,
@@ -217,6 +233,21 @@ class Reader:
             filler = self.sibilant_filler  # voice2: "no, " - the "s" of "nos" ran into "sz"
         # a "zzs" start keeps "nos, ": "no, zzsuzsa" was heard as one word ("Hánozózsa") in 2 of
         # 4 readings and cut too early ("ano zsuzsa"); "nos, zzsuzsa" came apart in all 4
+        # a part of a long sentence: the end of the part before it is read in front instead of
+        # the filler ("végigment, az úton": the part goes on mid-sentence, not afresh), and the
+        # start of the next one after it, cut off again (the part does not end like a sentence)
+        lead, tail = str(msg.get("lead", "")).strip(), str(msg.get("tail", "")).strip()
+        limit = self.ref_bytes / self.ref_seconds * (22 - self.ref_seconds) * speed
+        if short or not self.filler:
+            lead = tail = ""
+        if tail and len(f"{filler}{said} {tail}".encode()) > limit:
+            tail = ""  # F5 would cut the text in two itself
+        if lead and len(f"{lead} {said} {tail}".encode()) > limit:
+            lead = ""
+        if lead:
+            filler = lead + " "
+        if tail:
+            said = f"{said} {tail}"
         fix_duration = None
         if short:
             per_byte = self.ref_seconds / self.ref_bytes / max(speed, 0.1)
@@ -240,6 +271,14 @@ class Reader:
             )  # fmt: skip
             wav = np.asarray(wav, dtype=np.float32)
             t1 = time.perf_counter()
+            tail_ok = True
+            if tail:  # cut the next part's word off the end
+                end, tail_ok = tail_cut(self.words(wav, sr, whole=True), tail, wav, sr)
+                if end is None:  # not heard: by the voice's pace
+                    per_byte = self.ref_seconds / self.ref_bytes / max(speed, 0.1)
+                    loud = len(wav) / sr - trailing_silence(wav, sr, keep_s=0.0)
+                    end = max(0.0, loud - per_byte * len(f" {tail}".encode()))
+                wav = wav[: int(end * sr)].copy()
             if filler and short:
                 words = self.words(wav, sr)
                 print(
@@ -272,10 +311,15 @@ class Reader:
                 print(
                     "heard: " + " ".join(f"{w}@{s:.2f}" for w, s, _ in words[:5]), file=sys.stderr
                 )
-                cut, ok = filler_cut(words, text)
+                # a lead word is heard as up to three ("hálgat ózott,") and followed by the comma's
+                # pause, longer than the filler's (voice1: "mert" 2.4 s in, after "hallgatózott,")
+                cut, ok = filler_cut(words, text, look=5 if lead else 3)
                 # the filler is said within about a second of the speech starting: a later cut
                 # means Whisper matched the wrong word (it once took "itt rendezték meg" away)
                 latest = leading_silence(wav, sr) + FILLER_MAX_S
+                if lead:
+                    per_byte = self.ref_seconds / self.ref_bytes / max(speed, 0.1)
+                    latest += 2 * per_byte * len(lead.encode("utf-8"))
                 if cut > latest:
                     cut, ok = latest, False
                 safe = keep_enough(cut, len(wav) / sr, text)  # never the text itself cut away
@@ -285,6 +329,7 @@ class Reader:
                     cut = quiet_before(wav, sr, cut)
             else:
                 cut, ok = leading_silence(wav, sr), True
+            ok = ok and tail_ok
             check = time.perf_counter() - t1
             wav = wav[int(cut * sr) :].copy()
             if filler:  # what is left of "nos" before the first word (heard as an "s")

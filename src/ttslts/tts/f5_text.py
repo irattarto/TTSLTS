@@ -125,7 +125,9 @@ def first_word(text: str) -> str:
     return words[0] if words else ""
 
 
-def filler_cut(words: list[tuple[str, float, float]], text: str) -> tuple[float, bool]:
+def filler_cut(
+    words: list[tuple[str, float, float]], text: str, look: int = 3
+) -> tuple[float, bool]:
     """Where to cut the filler off the reading of ``text``.
 
     ``words`` are (word, start s, end s) from speech recognition. Returns (cut time in seconds,
@@ -133,7 +135,8 @@ def filler_cut(words: list[tuple[str, float, float]], text: str) -> tuple[float,
     the text's first word, looked for among the first three; a short first word ("a", "az") only
     counts when the next word matches too, as another "a" comes soon. Recognition sometimes hears
     the filler and the first word as one ("nosvinetu"): then the cut goes where that word's last
-    letters start. If nothing matches, the cut is between the first two words.
+    letters start. If nothing matches, the cut is between the first two words. ``look``: how many
+    words to look among (a part's lead word in front is heard as one to three words).
     """
     if not words:
         return 0.0, False
@@ -156,10 +159,10 @@ def filler_cut(words: list[tuple[str, float, float]], text: str) -> tuple[float,
         here = likeness(words[i][0], expected_first)
         return any(
             starts_here(k) and likeness(words[k][0], expected_first) > here
-            for k in range(i + 1, min(3, len(words)))
+            for k in range(i + 1, min(look, len(words)))
         )
 
-    for i, (word, start, end) in enumerate(words[:3]):
+    for i, (word, start, end) in enumerate(words[:look]):
         if starts_here(i) and not better_later(i):
             before = words[i - 1][2] if i else 0.0
             # 30 ms into it: Whisper puts a word's start early, and cutting right there left the
@@ -546,7 +549,30 @@ def quiet_before(audio, sr: int, at: float, back_s: float = 0.18) -> float:
     return (start + quietest * frame) / sr
 
 
+_COLON = re.compile(r"(?<=\w):\s+")
+
+
+def colon_as_stop(text: str) -> str:
+    """A colon after a word becomes a full stop: F5 said "csak ennyit mondott: holnap reggel
+    indulunk" with no pause at all, with a comma or a dash too for voice1; with a full stop (the
+    sentence split then pauses there) both voices were right by ear. "10:30" stays."""
+    return _COLON.sub(". ", text)
+
+
 PART_PAUSE_S = 0.12  # between the parts of a long sentence (they are cut at a comma or a dash)
+# room left in each part for the words of its neighbours read with it (``part_context``): parts
+# fill up to the limit, and a context word that does not fit is left out
+CONTEXT_BYTES = 30
+
+
+def part_context(parts: list[str], k: int) -> tuple[str, str]:
+    """For part ``k`` of a long sentence: the last word of the part before it, read in front of it
+    instead of the filler, and the first word of the next one, read after it; both are cut off
+    again. Then the part goes on mid-sentence and does not end like a sentence (ear check on both
+    voices: preferred to every part read afresh)."""
+    lead = parts[k - 1].split()[-1] if k > 0 and parts[k - 1].split() else ""
+    tail = parts[k + 1].split()[0] if k + 1 < len(parts) and parts[k + 1].split() else ""
+    return lead, tail
 
 
 def split_parts(text: str, max_bytes: int) -> list[str]:
@@ -579,6 +605,23 @@ def split_parts(text: str, max_bytes: int) -> list[str]:
         if line:
             out.append(line)
     return out
+
+
+def tail_cut(
+    words: list[tuple[str, float, float]], tail: str, audio, sr: int
+) -> tuple[float | None, bool]:
+    """Where to cut off ``tail`` (the next part's first word, read after a part of a long sentence
+    so that the part does not end like a sentence): the quietest 10 ms between the end of the word
+    before it and 80 ms into it (Whisper puts a word's start early). (None, False) when it is not
+    heard among the last three words; (cut, True) otherwise."""
+    wanted = first_word(tail)
+    for i in range(len(words) - 1, max(-1, len(words) - 4), -1):
+        word, start, _end = words[i]
+        if i and same_word(word, wanted):
+            before = words[i - 1][2]
+            lo = min(before, start) - 0.05
+            return quiet_before(audio, sr, start + 0.08, back_s=max(0.03, start + 0.08 - lo)), True
+    return None, False
 
 
 VOWELS = set("aáeéiíoóöőuúüű")
