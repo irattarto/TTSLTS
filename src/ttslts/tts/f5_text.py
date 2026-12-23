@@ -634,6 +634,13 @@ def starts_with_sibilant(text: str) -> bool:
     return bool(word) and word[0] in "szc"
 
 
+def soft_start(text: str) -> bool:
+    """A first word starting with "h" or a vowel: said softly, and Whisper puts its start late, so
+    the filler is cut in the pause before it (``quiet_before``), not 30 ms into it."""
+    word = letters(first_word(text))
+    return word[:1] == "h" or word[:1] in VOWELS
+
+
 def starts_with_vowel(text: str) -> bool:
     word = letters(first_word(text))
     return bool(word) and word[0] in VOWELS

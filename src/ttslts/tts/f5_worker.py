@@ -206,6 +206,7 @@ class Reader:
             short_filler_cut,
             shorten_pauses,
             sibilant_start_ok,
+            soft_start,
             start_hiss_length,
             start_voicing,
             starts_with_sibilant,
@@ -299,7 +300,7 @@ class Reader:
                 if cut is not None and keep_enough(cut, len(wav) / sr, text) != cut:
                     cut = None  # it would take most of the text away: a pause inside a word
                 ok = cut is not None  # else read again
-                if ok and by_word and first[:1] == "h":  # 30 ms into Whisper's "hol" took the "h"
+                if ok and by_word and soft_start(text):  # 30 ms into "hol" took the "h"
                     cut = quiet_before(wav, sr, cut)
                 if cut is None:  # where "nos, " should end by the voice's own pace
                     per_byte = self.ref_seconds / self.ref_bytes / max(speed, 0.1)
@@ -325,7 +326,9 @@ class Reader:
                 safe = keep_enough(cut, len(wav) / sr, text)  # never the text itself cut away
                 ok = bool(ok and safe == cut)
                 cut = safe
-                if ok and first[:1] == "h":  # a soft "h": cut in the pause before it
+                # a soft "h" or a short vowel: cut in the pause before it (Whisper put "igen" 60 ms
+                # after its "i", and the cut 30 ms into it left "gen")
+                if ok and soft_start(text):
                     cut = quiet_before(wav, sr, cut)
             else:
                 cut, ok = leading_silence(wav, sr), True

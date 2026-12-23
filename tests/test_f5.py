@@ -912,3 +912,8 @@ def test_a_colon_after_a_word_is_read_as_a_full_stop():
     assert f5_text.colon_as_stop(text) == (
         "Csak ennyit mondott. holnap reggel indulunk. Az idő 10:30 volt."
     )
+
+
+def test_h_and_vowel_starts_are_cut_in_the_pause_before_them():
+    assert f5_text.soft_start("Igen, persze.") and f5_text.soft_start("hol van?")
+    assert f5_text.soft_start("Ősszel jött.") and not f5_text.soft_start("Kopogott valaki.")
