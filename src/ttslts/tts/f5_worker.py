@@ -202,12 +202,12 @@ class Reader:
             melody_range,
             pause_cut,
             quiet_before,
-            right_start_sound,
             short_filler_cut,
             shorten_pauses,
             sibilant_start_ok,
             soft_start,
             start_hiss_length,
+            start_sound_miss,
             start_voicing,
             starts_with_sibilant,
             starts_with_text,
@@ -381,12 +381,12 @@ class Reader:
                 f"cut at {cut:.2f} s, start {verdict}, melody {melody:.1f} st (try {attempt + 1})",
                 file=sys.stderr,
             )
-            near = not measured or right_start_sound(wav, sr, text)
+            near = -start_sound_miss(wav, sr, text) if measured else 0.0
             readings.append((ok, near, melody, wav))
             good = any(r[0] for r in readings)
             if (ok and is_lively(melody, text)) or (good and attempt + 1 >= TRIES):
                 break  # the tries over TRIES are for a wrong start (or start sound) only
-        # a good start, then the right start sound, then melody
+        # a good start, then the start sound nearest to the right one, then melody
         ok, _near, melody, wav = max(readings, key=lambda r: r[:3])
         return ok, melody, wav, sr
 

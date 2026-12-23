@@ -718,16 +718,24 @@ def sibilant_start_ok(audio, sr: int, text: str) -> bool:
     return start_hiss_length(audio, sr) <= longest + 1e-6
 
 
-def right_start_sound(audio, sr: int, text: str) -> bool:
-    """The voicing part of ``sibilant_start_ok`` alone: when no reading passes, one with the right
-    sound (a too long "zs") is still better than "Sófi" (chosen for its melody: "s-szófi")."""
+def start_sound_miss(audio, sr: int, text: str) -> float:
+    """How far (dB) the voicing of a "zs", "sz" or "s" start is from what that sound should have; 0
+    when right, and for other starts. When no reading passes, the nearest one is kept: the limits
+    were measured on voice2, and voice1's one right "Zsófi" (-7.5 dB) was just outside, the wrong
+    ones ("Sófi") at -36 dB and under, yet a livelier "Sófi" was chosen."""
     word = letters(first_word(text))
     if word.startswith("zs"):
         low, high = ZS_VOICING
-        return low <= start_voicing(audio, sr) <= high
+        voicing = float(start_voicing(audio, sr))
+        return max(0.0, low - voicing, voicing - high)
     if word.startswith("s"):
-        return start_voicing(audio, sr) <= HISS_VOICING_MAX
-    return True
+        return max(0.0, float(start_voicing(audio, sr)) - HISS_VOICING_MAX)
+    return 0.0
+
+
+def right_start_sound(audio, sr: int, text: str) -> bool:
+    """The voicing part of ``sibilant_start_ok`` alone: a too long "zs" passes too."""
+    return start_sound_miss(audio, sr, text) == 0.0
 
 
 def vowel_onset(audio, sr: int, window_s: float = 0.8) -> float:
